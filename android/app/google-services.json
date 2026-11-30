@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "766376977520",
+    "project_id": "optimal-c9897",
+    "storage_bucket": "optimal-c9897.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:766376977520:android:0696bad871dfb3fe99c0b5",
+        "android_client_info": {
+          "package_name": "com.example.optimal_1"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAM_5ktgybxmVAh00tI9lMuvGJvKmtSLGY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

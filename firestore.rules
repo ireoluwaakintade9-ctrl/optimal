@@ -1,0 +1,421 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role in ['Student', 'Teacher'];
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+
+      match /enrolled_classes/{classId} {
+        allow read: if signedIn()
+          && request.auth.uid == userId;
+        allow delete: if signedIn()
+          && request.auth.uid == userId
+          && !existsAfter(/databases/$(database)/documents/classes/$(classId)/enrollments/$(userId));
+        function publishedClass() {
+          return exists(/databases/$(database)/documents/classes/$(classId))
+            && get(/databases/$(database)/documents/classes/$(classId)).data.published == true;
+        }
+
+        function validEnrollment() {
+          return request.resource.data.classId == classId
+            && request.resource.data.studentId == userId
+            && request.resource.data.studentName is string
+            && request.resource.data.title == get(/databases/$(database)/documents/classes/$(classId)).data.title
+            && request.resource.data.teacherId == get(/databases/$(database)/documents/classes/$(classId)).data.teacherId
+            && request.resource.data.published == true
+            && get(/databases/$(database)/documents/users/$(userId)).data.role == 'Student'
+            && publishedClass();
+        }
+
+        function rosterMirrorExistsAfterWrite() {
+          return existsAfter(/databases/$(database)/documents/classes/$(classId)/enrollments/$(userId))
+            && getAfter(/databases/$(database)/documents/classes/$(classId)/enrollments/$(userId)).data.classId == classId
+            && getAfter(/databases/$(database)/documents/classes/$(classId)/enrollments/$(userId)).data.studentId == userId;
+        }
+
+        allow create: if signedIn()
+          && request.auth.uid == userId
+          && validEnrollment()
+          && request.resource.data.enrolledAt == request.time
+          && rosterMirrorExistsAfterWrite();
+        allow update: if signedIn()
+          && request.auth.uid == userId
+          && validEnrollment()
+          && request.resource.data.enrolledAt == resource.data.enrolledAt
+          && rosterMirrorExistsAfterWrite();
+      }
+
+      match /ai_conversations/{conversationId} {
+        allow read, create, update, delete: if signedIn()
+          && request.auth.uid == userId;
+
+        match /messages/{messageId} {
+          allow read, create, update, delete: if signedIn()
+            && request.auth.uid == userId;
+        }
+      }
+
+      match /research_projects/{projectId} {
+        function validResearchProject(data) {
+          return data.keys().hasAll([
+              'ownerUid', 'title', 'topic', 'discipline', 'researchQuestion',
+              'aim', 'objectives', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'ownerUid', 'title', 'topic', 'discipline', 'researchQuestion',
+              'aim', 'objectives', 'planningNotes', 'protocolNotes', 'supervisorBriefNotes', 'dataInstrumentNotes', 'publicStudyCode', 'curriculumContext',
+              'supervisor', 'expectedMetric', 'methodology',
+              'createdAt', 'updatedAt'
+            ])
+            && data.ownerUid == userId
+            && data.title is string
+            && data.title.size() > 0
+            && data.title.size() <= 120
+            && data.topic is string
+            && data.topic.size() > 0
+            && data.topic.size() <= 2000
+            && data.discipline is string
+            && data.discipline.size() <= 200
+            && data.researchQuestion is string
+            && data.researchQuestion.size() <= 2000
+            && data.aim is string
+            && data.aim.size() <= 2000
+            && (!data.keys().hasAny(['curriculumContext'])
+              || (data.curriculumContext is string
+                && data.curriculumContext.size() <= 500))
+            && (!data.keys().hasAny(['supervisor'])
+              || (data.supervisor is string && data.supervisor.size() <= 200))
+            && (!data.keys().hasAny(['expectedMetric'])
+              || (data.expectedMetric is string
+                && data.expectedMetric.size() <= 2000))
+            && (!data.keys().hasAny(['methodology'])
+              || (data.methodology is string && data.methodology.size() <= 100))
+            && data.objectives is list
+            && data.objectives.size() <= 12
+            && (!data.keys().hasAny(['planningNotes'])
+              || (data.planningNotes is string
+                && data.planningNotes.size() <= 12000))
+            && (!data.keys().hasAny(['protocolNotes'])
+              || (data.protocolNotes is string
+                && data.protocolNotes.size() <= 12000))
+            && (!data.keys().hasAny(['supervisorBriefNotes'])
+              || (data.supervisorBriefNotes is string
+                && data.supervisorBriefNotes.size() <= 12000))
+            && (!data.keys().hasAny(['dataInstrumentNotes'])
+              || (data.dataInstrumentNotes is string
+                && data.dataInstrumentNotes.size() <= 12000))
+            && (!data.keys().hasAny(['publicStudyCode'])
+              || (data.publicStudyCode is string
+                && data.publicStudyCode.size() <= 20))
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow read, delete: if signedIn() && request.auth.uid == userId;
+        allow create: if signedIn()
+          && request.auth.uid == userId
+          && validResearchProject(request.resource.data);
+        allow update: if signedIn()
+          && request.auth.uid == userId
+          && resource.data.ownerUid == userId
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && validResearchProject(request.resource.data);
+
+        match /sources/{sourceId} {
+          function projectOwner() {
+            return signedIn()
+              && request.auth.uid == userId
+              && get(/databases/$(database)/documents/users/$(userId)/research_projects/$(projectId)).data.ownerUid == userId;
+          }
+
+          function validSource(data) {
+            return data.keys().hasAll([
+                'title', 'author', 'year', 'type', 'url', 'notes', 'keyFinding', 'createdAt', 'updatedAt'
+              ])
+              && data.keys().hasOnly([
+                'title', 'author', 'year', 'type', 'url', 'notes', 'keyFinding', 'createdAt', 'updatedAt'
+              ])
+              && data.title is string
+              && data.title.size() > 0
+              && data.title.size() <= 240
+              && data.author is string
+              && data.author.size() <= 180
+              && data.year is string
+              && data.year.size() <= 12
+              && data.type in ['Journal article', 'Book', 'Report', 'Web page', 'Other']
+              && data.url is string
+              && data.url.size() <= 2000
+              && data.notes is string
+              && data.notes.size() <= 3000
+              && data.keyFinding is string
+              && data.keyFinding.size() <= 2000
+              && data.createdAt is timestamp
+              && data.updatedAt is timestamp;
+          }
+
+          allow read, delete: if projectOwner();
+          allow create: if projectOwner()
+            && validSource(request.resource.data)
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time;
+          allow update: if projectOwner()
+            && resource.data.createdAt == request.resource.data.createdAt
+            && validSource(request.resource.data)
+            && request.resource.data.updatedAt == request.time;
+        }
+      }
+    }
+
+    match /public_research_studies/{studyCode} {
+      function projectOwner(projectId) {
+        return signedIn()
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)/research_projects/$(projectId)).data.ownerUid == request.auth.uid;
+      }
+      function validStudy(data) {
+        return data.keys().hasOnly(['ownerUid', 'projectId', 'title', 'topic', 'isOpen', 'updatedAt'])
+          && data.ownerUid is string && data.projectId is string
+          && data.title is string && data.title.size() > 0 && data.title.size() <= 120
+          && data.topic is string && data.topic.size() <= 2000
+          && data.isOpen is bool && data.updatedAt is timestamp;
+      }
+      allow get: if signedIn() && (resource.data.isOpen == true || resource.data.ownerUid == request.auth.uid);
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
+        && projectOwner(request.resource.data.projectId) && validStudy(request.resource.data);
+      allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && projectOwner(resource.data.projectId) && validStudy(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && projectOwner(resource.data.projectId);
+
+      match /responses/{responseId} {
+        function validResponse(data) {
+          return data.keys().hasOnly(['consent', 'level', 'programme', 'frequency', 'activities', 'guidance', 'planningSupport', 'understandingSupport', 'experience', 'submittedAt'])
+            && data.consent == true && data.level is string && data.level.size() <= 100
+            && data.programme is string && data.programme.size() <= 160
+            && data.frequency is string && data.frequency.size() <= 80
+            && data.activities is list && data.activities.size() <= 10
+            && data.guidance is string && data.guidance.size() <= 80
+            && data.planningSupport is string && data.planningSupport.size() <= 80
+            && data.understandingSupport is string && data.understandingSupport.size() <= 80
+            && data.experience is string && data.experience.size() <= 1500
+            && data.submittedAt is timestamp;
+        }
+        allow create: if signedIn() && get(/databases/$(database)/documents/public_research_studies/$(studyCode)).data.isOpen == true
+          && validResponse(request.resource.data) && request.resource.data.submittedAt == request.time;
+        allow read: if signedIn() && get(/databases/$(database)/documents/public_research_studies/$(studyCode)).data.ownerUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    match /classes/{classId} {
+      allow read: if signedIn()
+        && (resource.data.published == true || resource.data.teacherId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.teacherId == request.auth.uid
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Teacher';
+      allow update: if signedIn()
+        && resource.data.teacherId == request.auth.uid
+        && request.resource.data.teacherId == resource.data.teacherId;
+      allow delete: if signedIn() && resource.data.teacherId == request.auth.uid;
+
+      match /enrollments/{studentId} {
+        function publishedClass() {
+          return get(/databases/$(database)/documents/classes/$(classId)).data.published == true;
+        }
+
+        function isClassTeacher() {
+          return signedIn()
+            && get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+        }
+
+        function validRosterEntry() {
+          return request.resource.data.classId == classId
+            && request.resource.data.studentId == studentId
+            && request.resource.data.studentName is string
+            && request.resource.data.title == get(/databases/$(database)/documents/classes/$(classId)).data.title
+            && request.resource.data.teacherId == get(/databases/$(database)/documents/classes/$(classId)).data.teacherId
+            && get(/databases/$(database)/documents/users/$(studentId)).data.role == 'Student'
+            && publishedClass();
+        }
+
+        function studentEnrollmentExistsAfterWrite() {
+          return existsAfter(/databases/$(database)/documents/users/$(studentId)/enrolled_classes/$(classId))
+            && getAfter(/databases/$(database)/documents/users/$(studentId)/enrolled_classes/$(classId)).data.classId == classId
+            && getAfter(/databases/$(database)/documents/users/$(studentId)/enrolled_classes/$(classId)).data.studentId == studentId
+            && getAfter(/databases/$(database)/documents/users/$(studentId)/enrolled_classes/$(classId)).data.enrolledAt == request.resource.data.enrolledAt;
+        }
+
+        allow read: if signedIn()
+          && (request.auth.uid == studentId || isClassTeacher());
+        allow create: if signedIn()
+          && request.auth.uid == studentId
+          && validRosterEntry()
+          && studentEnrollmentExistsAfterWrite();
+        allow update: if signedIn()
+          && request.auth.uid == studentId
+          && resource.data.studentId == studentId
+          && validRosterEntry()
+          && studentEnrollmentExistsAfterWrite();
+        allow delete: if signedIn()
+          && request.auth.uid == studentId
+          && !existsAfter(/databases/$(database)/documents/users/$(studentId)/enrolled_classes/$(classId));
+      }
+
+      match /announcements/{announcementId} {
+        function isClassTeacher() {
+          return signedIn()
+            && get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+        }
+
+        function isEnrolledStudent() {
+          return signedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/enrolled_classes/$(classId));
+        }
+
+        allow read: if isClassTeacher() || isEnrolledStudent();
+        allow create: if isClassTeacher()
+          && request.resource.data.keys().hasAll(['message', 'authorId', 'authorName', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['message', 'authorId', 'authorName', 'createdAt'])
+          && request.resource.data.message is string
+          && request.resource.data.message.size() > 0
+          && request.resource.data.message.size() <= 1500
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.authorName == get(/databases/$(database)/documents/classes/$(classId)).data.teacherName
+          && request.resource.data.createdAt is timestamp;
+        allow update, delete: if false;
+      }
+      match /questions/{questionId} {
+        function isClassTeacher() {
+          return signedIn()
+            && get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+        }
+
+        function isEnrolledStudent() {
+          return signedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/enrolled_classes/$(classId));
+        }
+
+        allow read: if isClassTeacher() || isEnrolledStudent();
+        allow create: if isEnrolledStudent()
+          && request.resource.data.studentId == request.auth.uid
+          && request.resource.data.question is string
+          && request.resource.data.question.size() > 0
+          && request.resource.data.question.size() <= 2000
+          && request.resource.data.answer == null;
+        allow update: if isClassTeacher()
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.question == resource.data.question
+          && request.resource.data.answer is string
+          && request.resource.data.answer.size() > 0
+          && request.resource.data.answer.size() <= 4000;
+        allow delete: if false;
+      }
+
+      match /assignments/{assignmentId} {
+        function isClassTeacher() {
+          return signedIn()
+            && get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+        }
+
+        function isEnrolledStudent() {
+          return signedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/enrolled_classes/$(classId));
+        }
+
+        allow read: if isClassTeacher() || isEnrolledStudent();
+        allow create: if isClassTeacher()
+          && request.resource.data.keys().hasOnly(['title', 'instructions', 'dueAt', 'teacherId', 'createdAt'])
+          && request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 140
+          && request.resource.data.instructions is string && request.resource.data.instructions.size() > 0 && request.resource.data.instructions.size() <= 3000
+          && request.resource.data.dueAt is timestamp && request.resource.data.teacherId == request.auth.uid
+          && request.resource.data.createdAt is timestamp;
+        allow update, delete: if false;
+
+        match /submissions/{studentId} {
+          allow read: if isClassTeacher() || (isEnrolledStudent() && request.auth.uid == studentId);
+          allow create: if isEnrolledStudent() && request.auth.uid == studentId
+            && request.resource.data.keys().hasOnly(['studentId', 'studentName', 'response', 'submittedAt'])
+            && request.resource.data.studentId == studentId
+            && request.resource.data.studentName is string && request.resource.data.studentName.size() > 0 && request.resource.data.studentName.size() <= 160
+            && request.resource.data.response is string && request.resource.data.response.size() > 0 && request.resource.data.response.size() <= 5000
+            && request.resource.data.submittedAt is timestamp;
+          allow update: if (isEnrolledStudent() && request.auth.uid == studentId
+              && request.resource.data.studentId == resource.data.studentId
+              && request.resource.data.studentName == resource.data.studentName
+              && request.resource.data.response is string && request.resource.data.response.size() > 0 && request.resource.data.response.size() <= 5000)
+            || (isClassTeacher()
+              && request.resource.data.studentId == resource.data.studentId
+              && request.resource.data.studentName == resource.data.studentName
+              && request.resource.data.response == resource.data.response
+              && request.resource.data.feedback is string && request.resource.data.feedback.size() > 0 && request.resource.data.feedback.size() <= 3000
+              && request.resource.data.feedbackAt is timestamp);
+          allow delete: if false;
+        }
+      }
+
+      match /live_sessions/{sessionId} {
+        function isClassTeacher() {
+          return signedIn()
+            && get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+        }
+
+        function isEnrolledStudent() {
+          return signedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/enrolled_classes/$(classId));
+        }
+
+        allow read: if isClassTeacher() || isEnrolledStudent();
+        allow create: if isClassTeacher()
+          && request.resource.data.teacherId == request.auth.uid
+          && request.resource.data.classId == classId
+          && request.resource.data.title is string
+          && request.resource.data.subject is string
+          && request.resource.data.topic is string
+          && request.resource.data.status in ['Scheduled', 'Live', 'Completed'];
+        allow update: if isClassTeacher()
+          && request.resource.data.teacherId == resource.data.teacherId
+          && request.resource.data.classId == resource.data.classId;
+        allow delete: if isClassTeacher();
+
+        match /raised_hands/{studentId} {
+          allow read: if isClassTeacher() || isEnrolledStudent();
+          allow create, update: if isEnrolledStudent()
+            && request.auth.uid == studentId
+            && request.resource.data.studentId == studentId
+            && request.resource.data.studentName is string
+            && request.resource.data.raisedAt is timestamp;
+          allow delete: if isClassTeacher() || (isEnrolledStudent() && request.auth.uid == studentId);
+        }
+
+        match /questions/{questionId} {
+          allow read: if isClassTeacher()
+            || (isEnrolledStudent() && resource.data.studentId == request.auth.uid);
+          allow create: if isEnrolledStudent()
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.studentName is string
+            && request.resource.data.question is string
+            && request.resource.data.question.size() > 0
+            && request.resource.data.question.size() <= 2000
+            && request.resource.data.status == 'Awaiting response'
+            && request.resource.data.createdAt is timestamp;
+          allow update: if isClassTeacher()
+            && request.resource.data.studentId == resource.data.studentId
+            && request.resource.data.question == resource.data.question;
+          allow delete: if false;
+        }
+      }
+    }
+  }
+}

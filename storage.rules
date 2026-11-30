@@ -1,0 +1,59 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedInAndVerified() {
+      return request.auth != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function classDocument(classId) {
+      return firestore.get(
+        /databases/(default)/documents/classes/$(classId)
+      ).data;
+    }
+
+    function ownsClass(classId) {
+      return signedInAndVerified()
+        && classDocument(classId).teacherId == request.auth.uid;
+    }
+
+    function canViewClass(classId) {
+      return signedInAndVerified()
+        && classDocument(classId).published == true;
+    }
+
+    match /classes/{classId}/recording/{fileName} {
+      allow read: if canViewClass(classId);
+      allow create: if ownsClass(classId)
+        && request.resource.size <= 200 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
+      allow update: if false;
+      allow delete: if ownsClass(classId);
+    }
+
+    match /classes/{classId}/thumbnail/{fileName} {
+      allow read: if canViewClass(classId);
+      allow create: if ownsClass(classId)
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update: if false;
+      allow delete: if ownsClass(classId);
+    }
+
+    match /classes/{classId}/materials/{fileName} {
+      allow read: if canViewClass(classId);
+      allow create: if ownsClass(classId)
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType.matches(
+          'application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|text/plain'
+        );
+      allow update: if false;
+      allow delete: if ownsClass(classId);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
